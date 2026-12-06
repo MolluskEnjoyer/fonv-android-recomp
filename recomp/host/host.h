@@ -62,4 +62,6 @@ uint32_t grealloc(uint32_t p, uint32_t size);
 uint32_t gpages(uint32_t size);          // page-aligned, zeroed (VirtualAlloc)
 #ifdef __ANDROID__
 uint32_t gvirtual_reserve(uint32_t size);
+void gvirtual_release(uint32_t address, uint32_t size);   // VirtualFree(MEM_RELEASE) of a gvirtual_reserve range
+void gvirtual_discard(uint32_t address, uint32_t size);   // zero a released range outside the heap
 #endif

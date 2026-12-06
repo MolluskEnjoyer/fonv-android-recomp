@@ -14,6 +14,8 @@ uint32_t com_new(uint32_t vtable, uint32_t extra_bytes);                // alloc
 
 // generic IUnknown pieces
 void com_AddRef(CPU *c);
-void com_Release(CPU *c);
+void com_Release(CPU *c);                 // counts down only; the object stays allocated
+uint32_t com_release_count(CPU *c);       // same, returning the count before the drop
+void com_ReleaseFree(CPU *c);             // frees the object's block on the final release
 // a method that just returns S_OK / a value with nargs popped (for null/headless backends)
 #define COM_STUB_OK(fname, n) static void fname(CPU *c) { RET(c, 0, (n) + 1); }

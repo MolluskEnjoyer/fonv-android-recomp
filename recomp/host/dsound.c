@@ -22,6 +22,45 @@ enum { B_SIZE = 0, B_DATA = 4, B_BPS = 8, B_FLAGS = 12, B_PLAYING = 16, B_LOOP =
 
 static uint64_t now_ns(void) { return host_uptime_ns(); }
 
+// Sample storage. A 16-byte prefix in front of the PCM holds a share count, because
+// DuplicateSoundBuffer makes two buffers play the same memory and either may be released first.
+// The storage goes back to the guest heap when its last buffer is released; before this, every
+// sound the game ever played stayed allocated and the heap ran out after some minutes of play.
+#define PCM_PREFIX 16
+#ifdef __ANDROID__
+static _Atomic uint64_t pcm_live_bytes, pcm_created, pcm_released;
+static _Atomic uint32_t pcm_live;
+void host_dsound_heap_stats(uint64_t *live_bytes, uint32_t *live, uint64_t *created, uint64_t *released) {
+    *live_bytes = atomic_load_explicit(&pcm_live_bytes, memory_order_relaxed);
+    *live = atomic_load_explicit(&pcm_live, memory_order_relaxed);
+    *created = atomic_load_explicit(&pcm_created, memory_order_relaxed);
+    *released = atomic_load_explicit(&pcm_released, memory_order_relaxed);
+}
+#define PCM_COUNT(statement) statement
+#else
+#define PCM_COUNT(statement)
+#endif
+static uint32_t pcm_new(uint32_t size) {
+    uint32_t block = gmalloc(size + PCM_PREFIX);
+    P32(block, 1); P32(block + 4, size);
+    PCM_COUNT(atomic_fetch_add_explicit(&pcm_live_bytes, size, memory_order_relaxed);
+              atomic_fetch_add_explicit(&pcm_live, 1, memory_order_relaxed);
+              atomic_fetch_add_explicit(&pcm_created, 1, memory_order_relaxed));
+    return block + PCM_PREFIX;
+}
+static void pcm_share(uint32_t data) {
+    if (data) __atomic_add_fetch((uint32_t *)(void *)(MEM + data - PCM_PREFIX), 1, __ATOMIC_SEQ_CST);
+}
+static void pcm_drop(uint32_t data) {
+    if (!data) return;
+    uint32_t block = data - PCM_PREFIX;
+    if (__atomic_sub_fetch((uint32_t *)(void *)(MEM + block), 1, __ATOMIC_SEQ_CST)) return;
+    PCM_COUNT(atomic_fetch_sub_explicit(&pcm_live_bytes, G32(block + 4), memory_order_relaxed);
+              atomic_fetch_sub_explicit(&pcm_live, 1, memory_order_relaxed);
+              atomic_fetch_add_explicit(&pcm_released, 1, memory_order_relaxed));
+    gfree(block);
+}
+
 static void publish_control(uint32_t b, uint32_t position, int playing) {
 #ifdef __ANDROID__
     uint32_t d = COM_DATA(b);
@@ -129,13 +168,17 @@ static void Buf_SetFrequency(CPU *c) {
     P32(COM_DATA(COM_THIS(c)) + B_FREQUENCY, value); publish_control(COM_THIS(c), UINT32_MAX, -1); RET(c, 0, 2);
 }
 static void Buf_Release(CPU *c) {
-    uint32_t b = COM_THIS(c); com_Release(c);
-    if (!REG(c, R_EAX)) {
-        P32(COM_DATA(b) + B_PLAYING, 0); publish_control(b, UINT32_MAX, 0);
+    uint32_t b = COM_THIS(c);
+    if (com_release_count(c) != 1) return;       // still referenced, or a stray release on a dead object
+    uint32_t d = COM_DATA(b);
+    P32(d + B_PLAYING, 0); publish_control(b, UINT32_MAX, 0);
 #ifdef __ANDROID__
-        android_audio_remove(b);
+    android_audio_remove(b);                     // the mixer plays its own copy; nothing reads the guest PCM now
 #endif
-    }
+    uint32_t data = G32(d + B_DATA);
+    P32(d + B_DATA, 0); P32(d + B_SIZE, 0);
+    pcm_drop(data);
+    gfree(b);
 }
 static void Buf_GetFrequency(CPU *c) { P32(ARG(c, 1), (G32(COM_DATA(COM_THIS(c)) + B_FREQUENCY) ? G32(COM_DATA(COM_THIS(c)) + B_FREQUENCY) : G32(COM_DATA(COM_THIS(c)) + B_FMT + 4))); RET(c, 0, 2); }
 static void Buf_Unlock(CPU *c) { RET(c, publish_pcm(COM_THIS(c)) ? 0 : 0x80070057u, 5); }
@@ -161,7 +204,7 @@ static void S3D_QI(CPU *c) { P32(ARG(c, 2), 0); RET(c, 0x80004002u, 3); }
 S3(S3_1, 1) S3(S3_2, 2) S3(S3_3, 3) S3(S3_4, 4) S3(S3_7, 7) S3(S3_0, 0)
 static void S3_GetZero(CPU *c) { if (ARG(c, 1)) memset(MEM + ARG(c, 1), 0, 4); RET(c, 0, 2); }
 static const ComMethod buf3d_methods[] = {
-    {"QueryInterface", S3D_QI, 2}, {"AddRef", com_AddRef, 0}, {"Release", com_Release, 0},
+    {"QueryInterface", S3D_QI, 2}, {"AddRef", com_AddRef, 0}, {"Release", com_ReleaseFree, 0},
     {"GetAllParameters", S3_1, 1}, {"GetConeAngles", S3_2, 2}, {"GetConeOrientation", S3_1, 1},
     {"GetConeOutsideVolume", S3_GetZero, 1}, {"GetMaxDistance", S3_GetZero, 1}, {"GetMinDistance", S3_GetZero, 1},
     {"GetMode", S3_GetZero, 1}, {"GetPosition", S3_1, 1}, {"GetVelocity", S3_1, 1}, {"SetAllParameters", S3_2, 2},
@@ -170,7 +213,7 @@ static const ComMethod buf3d_methods[] = {
     {"SetVelocity", S3_4, 4},
 };
 static const ComMethod listener_methods[] = {
-    {"QueryInterface", S3D_QI, 2}, {"AddRef", com_AddRef, 0}, {"Release", com_Release, 0},
+    {"QueryInterface", S3D_QI, 2}, {"AddRef", com_AddRef, 0}, {"Release", com_ReleaseFree, 0},
     {"GetAllParameters", S3_1, 1}, {"GetDistanceFactor", S3_GetZero, 1}, {"GetDopplerFactor", S3_GetZero, 1},
     {"GetOrientation", S3_2, 2}, {"GetPosition", S3_1, 1}, {"GetRolloffFactor", S3_GetZero, 1},
     {"GetVelocity", S3_1, 1}, {"SetAllParameters", S3_2, 2}, {"SetDistanceFactor", S3_2, 2},
@@ -183,7 +226,7 @@ static void DS_CreateSoundBuffer(CPU *c) {
     uint32_t desc = ARG(c, 1), flags = G32(desc + 4), size = G32(desc + 8), wfx = G32(desc + 16);
     uint32_t b = com_new(vt_buf, B_END);
     uint32_t d = COM_DATA(b);
-    P32(d + B_SIZE, size); P32(d + B_DATA, size ? gmalloc(size) : 0); P32(d + B_FLAGS, flags);
+    P32(d + B_SIZE, size); P32(d + B_DATA, size ? pcm_new(size) : 0); P32(d + B_FLAGS, flags);
     if (wfx) { memcpy(MEM + d + B_FMT, MEM + wfx, 18); P32(d + B_BPS, G32(wfx + 8)); }
     else { P32(d + B_BPS, 44100 * 4); }
     if (!publish_pcm(b)) {
@@ -191,6 +234,7 @@ static void DS_CreateSoundBuffer(CPU *c) {
         __android_log_print(ANDROID_LOG_WARN, "FNVAudio", "Rejected PCM buffer bytes=%u format=%u flags=%08x",
             size, wfx ? (unsigned)LD(MEM+wfx,2) : 0, flags);
 #endif
+        pcm_drop(G32(d + B_DATA)); gfree(b);
         P32(ARG(c, 2), 0); RET(c, 0x80070057u, 4); return;
     }
     P32(ARG(c, 2), b);
@@ -202,7 +246,8 @@ static void DS_Duplicate(CPU *c) {
     uint32_t src = ARG(c, 1), b = com_new(vt_buf, B_END);
     memcpy(MEM + COM_DATA(b), MEM + COM_DATA(src), B_END);
     P32(COM_DATA(b) + B_PLAYING, 0); P32(COM_DATA(b) + B_POS, 0);
-    if (!publish_pcm(b)) { P32(ARG(c, 2), 0); RET(c, 0x80070057u, 3); return; }
+    pcm_share(G32(COM_DATA(b) + B_DATA));
+    if (!publish_pcm(b)) { pcm_drop(G32(COM_DATA(b) + B_DATA)); gfree(b); P32(ARG(c, 2), 0); RET(c, 0x80070057u, 3); return; }
     P32(ARG(c, 2), b); RET(c, 0, 3);
 }
 static void DS_QI(CPU *c) { P32(ARG(c, 2), COM_THIS(c)); RET(c, 0, 3); }
@@ -246,6 +291,10 @@ const ShimTable dsound_shims = { (const Shim[]){ {"dsound#11", DirectSoundCreate
 void host_dsound_reset(void) {
     android_audio_reset();
     atomic_store_explicit(&play_logs, 0, memory_order_relaxed);
+    atomic_store_explicit(&pcm_live_bytes, 0, memory_order_relaxed);
+    atomic_store_explicit(&pcm_live, 0, memory_order_relaxed);
+    atomic_store_explicit(&pcm_created, 0, memory_order_relaxed);
+    atomic_store_explicit(&pcm_released, 0, memory_order_relaxed);
     vt_ds = vt_buf = vt_3dbuf = vt_listener = 0;
 }
 #endif

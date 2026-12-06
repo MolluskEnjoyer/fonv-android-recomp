@@ -1,5 +1,6 @@
 #ifdef __ANDROID__
 #include <android/log.h>
+#include <stdatomic.h>
 #endif
 // kernel32 (and friends) shims, grown one trap at a time. Each shim reads its arguments from the
 // guest stack, does the work natively, sets EAX and pops like the real stdcall export.
@@ -205,7 +206,8 @@ static int overlaps(uint32_t lo, uint32_t hi) {
     for (int i = 0; i < nres; i++) if (lo < res[i].hi && res[i].lo < hi) return i;
     return -1;
 }
-static void reserve(uint32_t lo, uint32_t hi) { if (nres < MAXRES) { res[nres].lo = lo; res[nres].hi = hi; nres++; } }
+static uint8_t res_heap[MAXRES];     // 1: the range came from the guest heap (VirtualAlloc with no address)
+static void reserve(uint32_t lo, uint32_t hi) { if (nres < MAXRES) { res[nres].lo = lo; res[nres].hi = hi; res_heap[nres] = 0; nres++; } }
 #include <pthread.h>
 static pthread_mutex_t va_lk = PTHREAD_MUTEX_INITIALIZER;
 static void VirtualAlloc_locked(CPU *c);
@@ -226,7 +228,10 @@ static void VirtualAlloc_locked(CPU *c) {
 #else
         uint32_t p = gpages(n);
 #endif
-        reserve(p, p + ((n + 0xFFF) & ~0xFFFu)); RET(c, p, 4); return;
+        int before = nres;
+        reserve(p, p + ((n + 0xFFF) & ~0xFFFu));
+        if (nres > before) res_heap[before] = 1;
+        RET(c, p, 4); return;
     }
     uint32_t lo = a & ~0xFFFu, hi = (a + n + 0xFFF) & ~0xFFFu;
     int i = overlaps(lo, hi);
@@ -238,7 +243,37 @@ static void VirtualAlloc_locked(CPU *c) {
     if (i < 0) reserve(lo, hi);
     RET(c, a, 4);
 }
+#ifdef __ANDROID__
+// MEM_RELEASE of a whole reservation forgets it and returns its addresses for reuse. Without this
+// every VirtualAlloc/VirtualFree cycle in the game's allocators used up guest address space for
+// good. MEM_DECOMMIT stays a no-op: the pages remain mapped, which the game cannot observe.
+#define GUEST_HEAP_LO 0x40000000u
+static _Atomic unsigned release_logs;
+SHIM(VirtualFree_) {
+    uint32_t a = ARG(c, 0), n = ARG(c, 1), type = ARG(c, 2);
+    if (!(type & 0x8000)) { RET(c, 1, 3); return; }
+    if (n) { last_error = 87; RET(c, 0, 3); return; }      // MEM_RELEASE requires dwSize == 0
+    pthread_mutex_lock(&va_lk);
+    int found = -1;
+    for (int i = 2; i < nres; i++) if (res[i].lo == a) { found = i; break; }   // 0 and 1: low 64 KB, image
+    uint32_t lo = 0, hi = 0; int from_heap = 0;
+    if (found >= 0) {
+        lo = res[found].lo; hi = res[found].hi; from_heap = res_heap[found];
+        nres--; res[found] = res[nres]; res_heap[found] = res_heap[nres];
+    }
+    pthread_mutex_unlock(&va_lk);
+    if (found < 0) {
+        if (atomic_fetch_add_explicit(&release_logs, 1, memory_order_relaxed) < 16)
+            __android_log_print(ANDROID_LOG_WARN, "FNVHeap", "VirtualFree(MEM_RELEASE) of unknown base %#x ignored", a);
+        RET(c, 1, 3); return;
+    }
+    if (from_heap) gvirtual_release(lo, hi - lo);
+    else if (hi <= GUEST_HEAP_LO) gvirtual_discard(lo, hi - lo);   // fixed-address pool below the heap
+    RET(c, 1, 3);
+}
+#else
 SHIM(VirtualFree_) { RET(c, 1, 3); }
+#endif
 SHIM(VirtualQuery_) { RET(c, 0, 3); }
 
 // TLS
@@ -403,6 +438,12 @@ int host_virtual_selftest(void) {
         G32(address) != 0x12345678) return 4;
     arguments[1] = 0;
     if (host_shim_test_call(VirtualAlloc_, arguments, 4) != 0 || last_error != 87) return 5;
+    // Releasing the reservation makes its addresses reusable, and they read as zero again.
+    uint32_t release[] = {address, 0, 0x8000};
+    if (host_shim_test_call(VirtualFree_, release, 3) != 1) return 6;
+    uint32_t again[] = {0, 0x20000, 0x3000, 4};
+    if (host_shim_test_call(VirtualAlloc_, again, 4) != address || G32(address) != 0) return 7;
+    if (host_shim_test_call(VirtualFree_, release, 3) != 1) return 8;
     return 0;
 }
 

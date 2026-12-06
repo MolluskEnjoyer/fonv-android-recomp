@@ -56,9 +56,18 @@ uint32_t com_new(uint32_t vtable, uint32_t extra) {
 }
 
 void com_AddRef(CPU *c) { uint32_t o = COM_THIS(c); uint32_t r = __atomic_add_fetch((uint32_t *)(void *)(MEM + o + 4), 1, __ATOMIC_SEQ_CST); RET(c, r, 1); }
-void com_Release(CPU *c) {
+// Drop one reference and return from the call. The result is the count before the drop, so a
+// caller that owns resources can tell the final release (1) from a stray one on a dead object (0).
+uint32_t com_release_count(CPU *c) {
     uint32_t *reference = (uint32_t *)(void *)(MEM + COM_THIS(c) + 4);
     uint32_t previous = __atomic_load_n(reference, __ATOMIC_SEQ_CST);
     while (previous && !__atomic_compare_exchange_n(reference, &previous, previous - 1, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {}
     RET(c, previous ? previous - 1 : 0, 1);
+    return previous;
+}
+void com_Release(CPU *c) { (void)com_release_count(c); }
+// Release for an object that owns nothing but its own block: the final release frees it.
+void com_ReleaseFree(CPU *c) {
+    uint32_t object = COM_THIS(c);
+    if (com_release_count(c) == 1) gfree(object);
 }
