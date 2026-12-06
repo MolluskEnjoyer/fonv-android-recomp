@@ -5,11 +5,11 @@
 #include <stdlib.h>
 #include <time.h>
 #include "com.h"
+#include <pthread.h>
 #ifdef __ANDROID__
 #include "android_audio.h"
 #include <android/log.h>
 #include <stdatomic.h>
-#include <pthread.h>
 static pthread_mutex_t ds_lock = PTHREAD_MUTEX_INITIALIZER;
 static atomic_uint play_logs;
 #endif
@@ -59,6 +59,25 @@ static void pcm_drop(uint32_t data) {
               atomic_fetch_sub_explicit(&pcm_live, 1, memory_order_relaxed);
               atomic_fetch_add_explicit(&pcm_released, 1, memory_order_relaxed));
     gfree(block);
+}
+// Released interface objects are small, so they are kept for a while before their block is
+// reused: a late call through a pointer the game already released then still finds an inert
+// object (no samples, no voice) instead of whatever was allocated in its place.
+#define RETIRED_MAX 4096
+static uint32_t retired[RETIRED_MAX];
+static unsigned retired_next;
+static pthread_mutex_t retired_lock = PTHREAD_MUTEX_INITIALIZER;
+static void retire_object(uint32_t object) {
+    pthread_mutex_lock(&retired_lock);
+    uint32_t oldest = retired[retired_next];
+    retired[retired_next] = object;
+    retired_next = (retired_next + 1) % RETIRED_MAX;
+    pthread_mutex_unlock(&retired_lock);
+    if (oldest) gfree(oldest);
+}
+static void Sub_Release(CPU *c) {            // 3D buffer / listener views: they own only their block
+    uint32_t object = COM_THIS(c);
+    if (com_release_count(c) == 1) retire_object(object);
 }
 
 static void publish_control(uint32_t b, uint32_t position, int playing) {
@@ -178,7 +197,7 @@ static void Buf_Release(CPU *c) {
     uint32_t data = G32(d + B_DATA);
     P32(d + B_DATA, 0); P32(d + B_SIZE, 0);
     pcm_drop(data);
-    gfree(b);
+    retire_object(b);
 }
 static void Buf_GetFrequency(CPU *c) { P32(ARG(c, 1), (G32(COM_DATA(COM_THIS(c)) + B_FREQUENCY) ? G32(COM_DATA(COM_THIS(c)) + B_FREQUENCY) : G32(COM_DATA(COM_THIS(c)) + B_FMT + 4))); RET(c, 0, 2); }
 static void Buf_Unlock(CPU *c) { RET(c, publish_pcm(COM_THIS(c)) ? 0 : 0x80070057u, 5); }
@@ -204,7 +223,7 @@ static void S3D_QI(CPU *c) { P32(ARG(c, 2), 0); RET(c, 0x80004002u, 3); }
 S3(S3_1, 1) S3(S3_2, 2) S3(S3_3, 3) S3(S3_4, 4) S3(S3_7, 7) S3(S3_0, 0)
 static void S3_GetZero(CPU *c) { if (ARG(c, 1)) memset(MEM + ARG(c, 1), 0, 4); RET(c, 0, 2); }
 static const ComMethod buf3d_methods[] = {
-    {"QueryInterface", S3D_QI, 2}, {"AddRef", com_AddRef, 0}, {"Release", com_ReleaseFree, 0},
+    {"QueryInterface", S3D_QI, 2}, {"AddRef", com_AddRef, 0}, {"Release", Sub_Release, 0},
     {"GetAllParameters", S3_1, 1}, {"GetConeAngles", S3_2, 2}, {"GetConeOrientation", S3_1, 1},
     {"GetConeOutsideVolume", S3_GetZero, 1}, {"GetMaxDistance", S3_GetZero, 1}, {"GetMinDistance", S3_GetZero, 1},
     {"GetMode", S3_GetZero, 1}, {"GetPosition", S3_1, 1}, {"GetVelocity", S3_1, 1}, {"SetAllParameters", S3_2, 2},
@@ -213,7 +232,7 @@ static const ComMethod buf3d_methods[] = {
     {"SetVelocity", S3_4, 4},
 };
 static const ComMethod listener_methods[] = {
-    {"QueryInterface", S3D_QI, 2}, {"AddRef", com_AddRef, 0}, {"Release", com_ReleaseFree, 0},
+    {"QueryInterface", S3D_QI, 2}, {"AddRef", com_AddRef, 0}, {"Release", Sub_Release, 0},
     {"GetAllParameters", S3_1, 1}, {"GetDistanceFactor", S3_GetZero, 1}, {"GetDopplerFactor", S3_GetZero, 1},
     {"GetOrientation", S3_2, 2}, {"GetPosition", S3_1, 1}, {"GetRolloffFactor", S3_GetZero, 1},
     {"GetVelocity", S3_1, 1}, {"SetAllParameters", S3_2, 2}, {"SetDistanceFactor", S3_2, 2},
@@ -295,6 +314,9 @@ void host_dsound_reset(void) {
     atomic_store_explicit(&pcm_live, 0, memory_order_relaxed);
     atomic_store_explicit(&pcm_created, 0, memory_order_relaxed);
     atomic_store_explicit(&pcm_released, 0, memory_order_relaxed);
+    pthread_mutex_lock(&retired_lock);       // the guest heap is rebuilt per session: forget, do not free
+    memset(retired, 0, sizeof retired); retired_next = 0;
+    pthread_mutex_unlock(&retired_lock);
     vt_ds = vt_buf = vt_3dbuf = vt_listener = 0;
 }
 #endif

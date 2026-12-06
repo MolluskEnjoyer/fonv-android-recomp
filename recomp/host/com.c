@@ -66,8 +66,3 @@ uint32_t com_release_count(CPU *c) {
     return previous;
 }
 void com_Release(CPU *c) { (void)com_release_count(c); }
-// Release for an object that owns nothing but its own block: the final release frees it.
-void com_ReleaseFree(CPU *c) {
-    uint32_t object = COM_THIS(c);
-    if (com_release_count(c) == 1) gfree(object);
-}
