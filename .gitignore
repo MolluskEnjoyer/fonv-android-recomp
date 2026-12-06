@@ -32,3 +32,4 @@ third_party/
 *.jks
 *.keystore
 windows-builder-local.ini
+CLAUDE.local.md

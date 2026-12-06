@@ -1,4 +1,53 @@
-# New Vegas Recomp for Android
+# New Vegas Recomp for Android: stability fork
+
+A fork of [New Vegas Recomp for Android](https://github.com/ImpulsiveFun/Impulse-FONV) v0.162 that fixes the crashes and stops found while playing it. It is an independent fork and is not affiliated with the upstream project.
+
+## Why this fork
+
+**The game now stays up.** On 2026-12-06 the current build was played for 49 minutes in one session on the test phone with no crash and no stop during play. The session ended with the game's own shutdown, not a failure. Upstream v0.162 on the same phone closed by itself after 14 to 26 minutes of play (five recorded crashes in two days). After 49 minutes the fork had used 719 MB of the 2816 MB of memory space the game gets, and that figure had not moved for the last five minutes; upstream ran through all 2816 MB within 26 minutes.
+
+### What was fixed
+
+| Problem in upstream v0.162 | Cause | In this fork |
+| --- | --- | --- |
+| The game closes by itself after 14 to 26 minutes of play | The memory space given to the game fills up. Every sound the game ever played stayed allocated, and memory the game handed back with `VirtualFree` was never reused | Sounds are freed when the game releases them, and memory the game hands back is reused. In the test session 23,643 sounds were created and 23,611 freed. Growth during play fell from 75 to 125 MB per minute to about 5 |
+| Crafting at a workbench or campfire drops back to the launcher ([upstream issue #2](https://github.com/ImpulsiveFun/Impulse-FONV/issues/2)) | The crafting function at `0x7284F0` is only reached through a pointer, so it was never translated | The function is translated and crafting works |
+| The game stops and returns to the launcher when a character with a modulated voice speaks, for example through a voice-changing helmet | The DirectSound call the game makes to set up the voice effect was not implemented | The call is answered and the line plays, without the distortion effect |
+
+None of these three fixes was in the upstream repository when this was checked on 2026-12-06.
+
+### What was added
+
+- **Picture-in-picture.** A launcher setting keeps the game running in a small window when you switch apps.
+- **Automatic save backup.** The app copies new and changed saves to a folder you choose, so they survive an uninstall.
+- **Memory reporting.** `adb logcat -s FNVHeap` prints one line every 30 seconds with how much of the game's memory space is used and what is using it.
+- **On-device tests** for the two memory fixes, in `fork/tests`.
+
+### How much has been tested
+
+- **One phone and one executable:** a Samsung SM-S947U on Android 16, with the GOG 1.4.0.525 executable (SHA-256 `89e7020487e80f20ddc92ea641c4433b2c6839a82f45a076e414d167d11dd0fe`) and a Bluetooth controller.
+- **One long session so far:** 49 minutes of normal play from an existing save. Sessions of several hours have not been tried yet.
+- **Memory still grows slowly:** 4 to 5 MB per minute averaged over that session, which would take seven to eight hours to fill the space. Whether it levels off is not known.
+- **Modulated voices play unprocessed:** the distortion effect itself is not implemented.
+- **Shutting the game down shows an error message:** when the game exits, the launcher reports `Untranslated function: 0xfde54f`. The game's exit code calls cleanup functions that were never translated. It comes up after play has ended, and it is not specific to this fork: the translated function set is upstream's plus the crafting function.
+- **Upstream's limits still apply:** everything the upstream README lists as unverified is still unverified here.
+
+### Getting this fork
+
+There is no APK to download, here or upstream: a playable APK contains code translated from your own copy of the game, so you build it yourself.
+
+- **Build from a clone of this repository**, using `Build-Windows.ps1` as described under "PowerShell alternative" in [BUILD.md](BUILD.md). The downloadable upstream builder EXE carries upstream's source inside it, so it builds the game without these fixes.
+- **Updating a phone that already has the app:** an APK built on the same PC is signed with the same debug key and installs over the existing app with `adb install -r`, keeping saves and imported game data. Check the key first and never uninstall to get past a signature mismatch, because uninstalling deletes the saves. The steps are in [CHANGELOG.md](CHANGELOG.md) under "How the fixed APK is built".
+
+[CHANGELOG.md](CHANGELOG.md) has the diagnosis, every change against upstream, the test results and the open questions. `git diff upstream-v0.162 main` shows the whole difference.
+
+This fork's diagnosis and fixes were made with Claude Code. The changes are under the same MIT license as upstream.
+
+---
+
+## About New Vegas Recomp for Android
+
+The rest of this page is the upstream README for v0.162, with this fork's two launcher settings added.
 
 An independent Android ARM64 port of Fallout: New Vegas built through static recompilation. The project takes inspiration from Fallout-NV-MacOS and includes an Android runtime, launcher, graphics and audio adapters, touch controls, and Bluetooth controller support. [Fallout-NV-MacOS](https://github.com/thetheoryofR/Fallout-NV-MacOS)
 
@@ -19,6 +68,8 @@ An independent Android ARM64 port of Fallout: New Vegas built through static rec
 - **For the executable** use the same unencrypted 32-bit Windows executable for both the build and the ZIP. The tested 1.4.0.525 executable has SHA-256 `19406942e48724d797300c4ea6be9ac69a32f670b8c35db09279a2258422739f`. Other executable hashes are unverified. File checks identify a format and a matching build. They do not verify a purchase.
 
 ## Build the APK on Windows
+
+> **For this fork's fixes**, build from a clone of this repository as described under [Getting this fork](#getting-this-fork). The steps below use the upstream builder EXE, which builds upstream's source.
 
 1. Download and open **New-Vegas-Windows-Builder-v2.2.exe**.
 2. Choose the folder containing your PC game's `Data/` folder, then choose a private output folder.
