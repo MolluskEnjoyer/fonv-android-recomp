@@ -52,6 +52,15 @@ If you're updating the same app with a matching signing key and your game files 
 - **Texture detail** offers High, Medium, and Low. High is the default. Medium and Low use smaller texture mip levels.
 - **Exterior detail** lets you adjust grass draw distance and object fade distance. The Performance preset reduces both settings.
 - **Show FPS in game** adds an optional frame-rate display.
+- **Keep playing in a small window when switching apps** shrinks the running game into a picture-in-picture window when you go to the home screen, so it keeps running while you use another app. Touch controls are hidden in the small window. Tap it to return to full screen.
+
+### Save backup
+
+Saves live in the app's private storage, and Android deletes them when the app is uninstalled. To keep copies elsewhere, open **Save Backup → Choose a backup folder** and pick or create a folder such as `Documents/New Vegas Saves`. Android's picker does not allow the top of storage or the Download folder itself.
+
+- While you play, the app copies new and changed saves to that folder about every 15 seconds, when you leave the app, and when the game closes.
+- The backup only adds and updates files. Deleting a save in the game leaves its copy in the folder.
+- After a reinstall, choose the same folder again. The app offers to restore the saves that are missing from the device. **Restore saves from backup** does the same later. A save already on the device is never replaced.
 
 ### What goes in the base ZIP
 

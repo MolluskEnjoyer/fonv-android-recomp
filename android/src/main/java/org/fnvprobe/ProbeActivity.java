@@ -5,6 +5,7 @@ package org.fnvprobe;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.AlertDialog;
+import android.app.PictureInPictureParams;
 
 import android.content.Intent;
 
@@ -15,6 +16,7 @@ import android.os.Bundle;
 import android.os.SystemClock;
 
 import android.util.Log;
+import android.util.Rational;
 
 import android.view.Gravity;
 
@@ -59,7 +61,7 @@ import java.security.MessageDigest;
 
 public final class ProbeActivity extends Activity {
 
-    private static final int PICK_EXE = 1, PICK_GAME_ZIP = 2, PICK_DLC_ZIP = 3, PICK_MOD_ZIP = 4;
+    private static final int PICK_EXE = 1, PICK_GAME_ZIP = 2, PICK_DLC_ZIP = 3, PICK_MOD_ZIP = 4, PICK_BACKUP_FOLDER = 5;
 
     static synchronized native String runProbe();
 
@@ -132,6 +134,7 @@ public final class ProbeActivity extends Activity {
     private static final int MAX_EXECUTABLE_BYTES = 32 * 1024 * 1024;
     private static final String RESOLUTION_SETTING = "render-resolution";
     private static final String FPS_SETTING = "show-fps";
+    private static final String PIP_SETTING = "picture-in-picture";
     private static final String TEXTURE_DETAIL_SETTING = "texture-detail";
     private enum TextureDetail {
         HIGH("High", 0), MEDIUM("Medium", 1), LOW("Low", 2);
@@ -145,7 +148,10 @@ public final class ProbeActivity extends Activity {
     private static final long FPS_SAMPLE_MS = 1000;
     private TextView result;
     private Button startup, assets, dlcAssets, mods, lookSettings, touchLayout, resolutionButton, exteriorDetailButton;
-    private Button textureDetailButton;
+    private Button textureDetailButton, backupFolderButton, restoreSavesButton;
+    private TextView backupStatus;
+    private SaveBackup backup;
+    private final SaveBackup.Listener backupReport = text -> { if (!isDestroyed()) backupStatus.setText(text); };
     private TextureDetail textureDetail = TextureDetail.HIGH;
     private GameConfiguration.Resolution resolution;
     private RadioGroup controlMode;
@@ -154,7 +160,8 @@ public final class ProbeActivity extends Activity {
     private FrameLayout previewFrame;
     private ScrollView setupScroll;
     private InputOverlay controls;
-    private CheckBox fpsSetting;
+    private CheckBox fpsSetting, pipSetting;
+    private boolean pipSupported;
     private TextView fpsMeter;
     private long fpsSampleTime, fpsSampleFrames;
     private final Runnable sampleFps = this::updateFpsReading;
@@ -171,6 +178,39 @@ public final class ProbeActivity extends Activity {
         InputOverlay.setImmersive(this, running);
         if (running) preview.requestFocus();
         updateGameControls();
+        updatePictureInPicture();
+    }
+
+    private boolean pictureInPictureWanted() {
+        return pipSupported && normalSession && traceRunning && pipSetting.isChecked();
+    }
+
+    private PictureInPictureParams pictureInPictureParams() {
+        GameConfiguration.Resolution mode = resolution;
+        PictureInPictureParams.Builder params = new PictureInPictureParams.Builder()
+                .setAspectRatio(mode == null ? new Rational(16, 9) : new Rational(mode.width, mode.height));
+        // Android 12 and later shrink the game as part of the home gesture.
+        if (android.os.Build.VERSION.SDK_INT >= 31) params.setAutoEnterEnabled(pictureInPictureWanted());
+        return params.build();
+    }
+
+    private void updatePictureInPicture() {
+        if (!pipSupported) return;
+        try {
+            setPictureInPictureParams(pictureInPictureParams());
+        } catch (IllegalStateException error) {
+            Log.w("FNVProbe", "Picture-in-picture is unavailable", error);
+        }
+    }
+
+    @Override protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        if (android.os.Build.VERSION.SDK_INT >= 31 || !pictureInPictureWanted()) return;
+        try {
+            enterPictureInPictureMode(pictureInPictureParams());
+        } catch (IllegalStateException error) {
+            Log.w("FNVProbe", "Could not enter picture-in-picture", error);
+        }
     }
 
     private void updateGameControls() {
@@ -212,6 +252,9 @@ public final class ProbeActivity extends Activity {
         exteriorDetailButton.setEnabled(!value && libraryReady);
         textureDetailButton.setEnabled(!value && libraryReady);
         fpsSetting.setEnabled(!value);
+        pipSetting.setEnabled(!value);
+        backupFolderButton.setEnabled(!value);
+        restoreSavesButton.setEnabled(!value);
         for (int i = 0; i < controlMode.getChildCount(); ++i) controlMode.getChildAt(i).setEnabled(!value);
     }
 
@@ -252,6 +295,17 @@ public final class ProbeActivity extends Activity {
         fpsSetting.setOnCheckedChangeListener((view, checked) ->
                 getPreferences(MODE_PRIVATE).edit().putBoolean(FPS_SETTING, checked).apply());
         style.addAction(playCard, fpsSetting);
+        pipSupported = getPackageManager().hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE);
+        pipSetting = new CheckBox(this);
+        pipSetting.setText("Keep playing in a small window when switching apps");
+        pipSetting.setTextColor(0xfff8ebd4);
+        pipSetting.setChecked(getPreferences(MODE_PRIVATE).getBoolean(PIP_SETTING, false));
+        pipSetting.setOnCheckedChangeListener((view, checked) -> {
+            getPreferences(MODE_PRIVATE).edit().putBoolean(PIP_SETTING, checked).apply();
+            updatePictureInPicture();
+        });
+        pipSetting.setVisibility(pipSupported ? View.VISIBLE : View.GONE);
+        style.addAction(playCard, pipSetting);
         result = style.status();
         result.setText("Checking game runtime…");
         playCard.addView(result, new LinearLayout.LayoutParams(-1, -2));
@@ -298,6 +352,24 @@ public final class ProbeActivity extends Activity {
         controlMode.check(getPreferences(MODE_PRIVATE).getBoolean("controller-only", false)
                 ? controllerModeId : touch.getId());
         style.addBlock(setupPanel, controlsCard);
+
+        backup = SaveBackup.get(this);
+        LinearLayout backupCard = style.card("SAVE BACKUP");
+        backupFolderButton = style.button("", false);
+        backupFolderButton.setOnClickListener(view -> showBackupFolder());
+        style.addAction(backupCard, backupFolderButton);
+        restoreSavesButton = style.button("Restore saves from backup", false);
+        restoreSavesButton.setOnClickListener(view -> {
+            backupStatus.setText("Checking the backup folder…");
+            backup.restore();
+        });
+        style.addAction(backupCard, restoreSavesButton);
+        backupStatus = style.status();
+        backupCard.addView(backupStatus, new LinearLayout.LayoutParams(-1, -2));
+        style.addBlock(setupPanel, backupCard);
+        updateBackupControls();
+        backup.setListener(backupReport);
+        backup.verify();
 
         LinearLayout contentCard = style.card("GAME CONTENT");
         mods = style.button("Mods", false);
@@ -528,6 +600,64 @@ public final class ProbeActivity extends Activity {
         return imported.isFile() ? imported : new File(getFilesDir(), "probe/FalloutNV.exe");
     }
 
+    private void updateBackupControls() {
+        String folder = backup.folderLabel();
+        backupFolderButton.setText(folder == null ? "Choose a backup folder" : "Backup folder · " + folder);
+        restoreSavesButton.setVisibility(folder == null ? View.GONE : View.VISIBLE);
+        backupStatus.setText(folder == null
+                ? "Off. Saves are stored inside the app and are deleted if you uninstall it."
+                : "Saves are copied to this folder while you play.");
+    }
+
+    private void showBackupFolder() {
+        if (backup.folder() == null) {
+            pickBackupFolder();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Save backup")
+                .setMessage("Saves are copied to " + backup.folderLabel()
+                        + ". Turning the backup off leaves the copies in that folder.")
+                .setPositiveButton("Change folder", (dialog, which) -> pickBackupFolder())
+                .setNeutralButton("Turn off", (dialog, which) -> {
+                    backup.setFolder(null);
+                    updateBackupControls();
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void pickBackupFolder() {
+        Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        picker.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        try {
+            startActivityForResult(picker, PICK_BACKUP_FOLDER);
+        } catch (android.content.ActivityNotFoundException error) {
+            backupStatus.setText("This device has no folder picker.");
+        }
+    }
+
+    private void chooseBackupFolder(Uri folder) {
+        try {
+            backup.setFolder(folder);
+        } catch (SecurityException error) {
+            backupStatus.setText("Could not use that folder: " + error.getMessage());
+            return;
+        }
+        updateBackupControls();
+        backup.inspect(missing -> {
+            if (missing == 0 || isDestroyed() || isFinishing()) return;
+            new AlertDialog.Builder(this)
+                    .setTitle("Restore saves?")
+                    .setMessage("This folder holds " + (missing == 1 ? "1 save that is" : missing + " saves that are")
+                            + " not on this device. Saves already on this device are kept.")
+                    .setPositiveButton("Restore", (dialog, which) -> backup.restore())
+                    .setNegativeButton("Not now", null)
+                    .show();
+        });
+    }
+
     private void pickFile(int request, String mimeType) {
         Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         picker.addCategory(Intent.CATEGORY_OPENABLE);
@@ -541,6 +671,7 @@ public final class ProbeActivity extends Activity {
         if (requestCode == PICK_GAME_ZIP || requestCode == PICK_DLC_ZIP)
             importGame(data.getData(), requestCode == PICK_DLC_ZIP);
         else if (requestCode == PICK_MOD_ZIP) importMod(data.getData());
+        else if (requestCode == PICK_BACKUP_FOLDER) chooseBackupFolder(data.getData());
         else if (requestCode == PICK_EXE) launch(null, data.getData());
     }
 
@@ -600,6 +731,7 @@ public final class ProbeActivity extends Activity {
         normalSession = true;
         setPlayClosing(false);
         setGameRunning(true);
+        backup.startSession();
         GameConfiguration.Resolution selectedResolution = resolution;
         TextureDetail selectedDetail = textureDetail;
         new Thread(() -> {
@@ -620,6 +752,8 @@ public final class ProbeActivity extends Activity {
     private void finishGame(String message) {
         runOnUiThread(() -> {
             PLAYING.set(false);
+            // Runs even after the launcher is gone, so the last save is still copied.
+            backup.endSession();
             if (isDestroyed()) return;
             normalSession = false;
             setGameRunning(false);
@@ -654,11 +788,13 @@ public final class ProbeActivity extends Activity {
     @Override protected void onPause() {
         resumed = false;
         updateGameControls();
+        if (traceRunning) backup.syncNow();
         super.onPause();
     }
 
     @Override protected void onDestroy() {
         fpsMeter.removeCallbacks(sampleFps);
+        backup.clearListener(backupReport);
         if (normalSession) setPlayClosing(true);
         else if (libraryReady && traceRunning) requestTraceStop();
         super.onDestroy();
