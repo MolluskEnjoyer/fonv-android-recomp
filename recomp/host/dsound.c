@@ -205,6 +205,23 @@ COM_STUB_OK(Buf_Set1, 1)
 COM_STUB_OK(Buf_Restore, 0)
 COM_STUB_OK(Buf_Initialize, 2)
 static void Buf_SetFX(CPU *c) { RET(c, 0, 4); }
+// GetObjectInPath(object class, index, interface, out): hands out the effect object that SetFX
+// attached. No effect processing exists here, so there is none, and the call reports that the way
+// DirectSound does. The game asks after SetFX in two places and plays the sound unprocessed when
+// the call fails: distortion for voices flagged as modulated (guest 0xaecf8f, sound flag
+// 0x80000) and reverb when bEnableEnviroEffectsOnPC is set (guest 0xaf189f). Left unimplemented,
+// the first modulated voice line stopped the game and dropped to the launcher.
+static void Buf_GetObjectInPath(CPU *c) {
+    uint32_t out = ARG(c, 4);
+    if (out) P32(out, 0);
+#ifdef __ANDROID__
+    static atomic_uint effect_logs;
+    if (atomic_fetch_add_explicit(&effect_logs, 1, memory_order_relaxed) < 4)
+        __android_log_print(ANDROID_LOG_INFO, "FNVAudio",
+            "Effect object requested for buffer=%08x; effects are not implemented, the sound plays unprocessed", COM_THIS(c));
+#endif
+    RET(c, 0x88781161u, 5);                      // DSERR_OBJECTNOTFOUND
+}
 
 static const ComMethod buf_methods[] = {
     {"QueryInterface", Buf_QueryInterface, 2}, {"AddRef", com_AddRef, 0}, {"Release", Buf_Release, 0},
@@ -214,7 +231,7 @@ static const ComMethod buf_methods[] = {
     {"Play", Buf_Play, 3}, {"SetCurrentPosition", Buf_SetCurrentPosition, 1}, {"SetFormat", Buf_SetFormat, 1},
     {"SetVolume", Buf_SetVolume, 1}, {"SetPan", Buf_SetPan, 1}, {"SetFrequency", Buf_SetFrequency, 1}, {"Stop", Buf_Stop, 0},
     {"Unlock", Buf_Unlock, 4}, {"Restore", Buf_Restore, 0}, {"SetFX", Buf_SetFX, 3},
-    {"AcquireResources", NULL, 3}, {"GetObjectInPath", NULL, 4},
+    {"AcquireResources", NULL, 3}, {"GetObjectInPath", Buf_GetObjectInPath, 4},
 };
 
 // IDirectSound3DBuffer / IDirectSound3DListener: positional parameters are accepted and dropped

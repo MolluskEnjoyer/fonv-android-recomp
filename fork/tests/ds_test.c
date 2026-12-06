@@ -113,6 +113,12 @@ int main(void) {
     memcpy(MEM + SCRATCH + 400, IID_3DBUFFER, 4);
     CHECK(call(Buf_QueryInterface, 3, v, SCRATCH + 400, SCRATCH + 128) == 0);
     uint32_t view = G32(SCRATCH + 128); CHECK(view && view != v && G32(view + 4) == 1);
+    // No effects exist: asking for the effect object fails cleanly, clears the out pointer, and
+    // pops this + 4 arguments (the game makes this call for modulated voices and plays them dry).
+    P32(SCRATCH + 128, 0x55555555);
+    CHECK(call(Buf_SetFX, 4, v, 1u, SCRATCH + 400, 0u) == 0);
+    CHECK(call(Buf_GetObjectInPath, 5, v, SCRATCH + 400, 0u, SCRATCH + 400, SCRATCH + 128) == 0x88781161u);
+    CHECK(G32(SCRATCH + 128) == 0 && REG(&cpu, R_ESP) == STACK - 256 + 4 + 5 * 4);
     CHECK(release(v) == 0);
     CHECK(call(Sub_Release, 1, view) == 0 && call(Sub_Release, 1, view) == 0);
 

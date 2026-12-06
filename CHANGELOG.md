@@ -153,6 +153,47 @@ Not done yet:
 
 ---
 
+## 2026-12-06: game dropped to the launcher when a modulated voice played
+
+Status: fixed in the runtime, unit tested on the phone. Confirmation in play is pending.
+
+### Symptom
+
+About 40 seconds into the first session with the heap fix, the game stopped and the launcher came back. The process stayed alive (no tombstone, no exit-info record). The launcher text and `FNVProbe` said:
+
+```
+Next Windows dependency:
+com!IDirectSoundBuffer8::GetObjectInPath
+Rendered frames: 1911. Game draw calls: 395116.
+```
+
+### Cause
+
+Not the heap fix. `IDirectSoundBuffer8::GetObjectInPath` had no implementation in `recomp/host/dsound.c` (a `NULL` entry in the method table), and the Android dispatcher stops the game on a call to a missing method.
+
+The game calls it in two places, both right after `SetFX`:
+
+| Guest address | Function (names from the fnv_decomp project) | When |
+| --- | --- | --- |
+| `0xaecf8f` | `BSWin32GameSound_Prepare` (`0xaec530`) | The sound has flag `0x80000`: a modulated voice, which gets a DirectSound distortion effect |
+| `0xaf189f` | `BSWin32GameSound_PrepareReverb` (`0xaf1430`) | Reverb, only when `bEnableEnviroEffectsOnPC` is set. It is 0 in the phone's `FALLOUT.INI`, so this was not the one |
+
+Both callers test the result (`jl` on a negative HRESULT) and carry on without the effect when the call fails. The pointer the first one fills (`this+0x208`) is used nowhere else in the audio code, so a failure leaves nothing dangling. The game never calls `AcquireResources`, the other unimplemented method of that interface.
+
+The heap numbers of that session were as intended up to the stop: `sound: 29 buffers 12 MB live, 509 created, 480 released` at 505 MB used.
+
+### Change
+
+**`recomp/host/dsound.c`**: new `Buf_GetObjectInPath`. It clears the out pointer and returns `DSERR_OBJECTNOTFOUND` (`0x88781161`), which is what DirectSound reports when the effect object is not there. Modulated voices play without distortion. The first four requests are logged under `FNVAudio`.
+
+**`fork/tests/ds_test.c`**: checks the return value, the cleared out pointer and the stack cleanup.
+
+### If it happens again with another method
+
+`Next Windows dependency: <dll>!<name>` in the launcher or under `FNVProbe` names a Windows function or COM method the runtime does not have. Find the call site in the game (the fnv_decomp project names most audio and engine functions; `llvm-objdump -d` from the NDK reads the game executable directly) and see what the game does with a failure before deciding between a stub and a real implementation.
+
+---
+
 ## Tools and tests added under `fork/`
 
 | Path | Purpose |
@@ -204,4 +245,4 @@ adb shell 'nohup sh -c "logcat -v time -s FNVHeap:V FNVProbe:V FNVCall:V FNVThre
 adb shell cat /data/local/tmp/fnvheap.log
 ```
 
-`logcat -f <file>` is not used because it buffers several kilobytes before writing, which would hold back the last lines before a crash. Stop the capture with `adb shell pkill -f fnvheap.log` and delete the file when done.
+`logcat -f <file>` is not used because it buffers several kilobytes before writing, which would hold back the last lines before a crash. Stop the capture with `adb shell pkill logcat` (on its own: `pkill -f` with the file name also kills the shell that runs it) and delete the file when done.
