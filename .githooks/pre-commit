@@ -1,0 +1,57 @@
+#!/usr/bin/env python
+"""Reject local game files and generated payloads in the staged Git blobs."""
+from pathlib import PurePosixPath
+import os
+import re
+import subprocess
+
+BLOCKED = set(
+    ".exe .dll .pdb .gpr .jsonl .dylib .o .so .a .apk .aab .apks .zip .7z .rar "
+    ".esm .esp .bsa .fos .bik .dds .nif .jks .keystore".split()
+)
+GENERATED_C = re.compile(rb"^void g_[0-9a-f]+\(CPU \*c\)|rt_fn_addr\[\] = \{0x", re.M)
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args])
+
+
+def reason(path):
+    parts = PurePosixPath(path).parts
+    if parts[-1] == "windows-builder-local.ini":
+        return "private builder settings"
+    if PurePosixPath(path).suffix in BLOCKED or path.endswith(".regs.json"):
+        return "file type"
+    if path != "recomp/host/gen/d3d9_methods.h" and any(
+        part.startswith(("gen", "build")) or part == "third_party" or part.endswith(".rep")
+        for part in parts[:-1]
+    ):
+        return "generated or downloaded directory"
+    return None
+
+
+def main():
+    failed = False
+    for raw in git("diff", "--cached", "--name-only", "-z", "--diff-filter=ACMRT").split(b"\0"):
+        if not raw:
+            continue
+        path = os.fsdecode(raw)
+        why = reason(path.lower())
+        if why is None:
+            blob = ":" + path
+            if int(git("cat-file", "-s", blob)) > 1_048_576:
+                why = "large staged file"
+            else:
+                content = git("show", blob)
+                if content.startswith((b"MZ", b"\x7fELF")) or b"\0" in content:
+                    why = "binary content"
+                elif GENERATED_C.search(content):
+                    why = "generated game translation"
+        if why is not None:
+            print(f"Blocked ({why}) {path}")
+            failed = True
+    return int(failed)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

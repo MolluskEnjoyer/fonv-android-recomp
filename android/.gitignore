@@ -1,0 +1,7 @@
+/.gradle/
+/.cxx/
+/build/
+/generated/
+/local.properties
+/fnv-probe-*/
+/__pycache__/
