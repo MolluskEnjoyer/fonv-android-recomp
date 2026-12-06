@@ -1,6 +1,6 @@
 # Changelog for this fork
 
-This repository is a private fork of **New Vegas Recomp for Android v0.162** (MIT, by thetheoryofR), taken from the source tree that Windows Builder v2.2 extracts. Upstream files are unchanged except where listed below. Everything this fork adds that is not an upstream file lives under `fork/`.
+This repository is a private fork of **New Vegas Recomp for Android v0.162** (MIT, by thetheoryofR), taken from the source tree that Windows Builder v2.2 extracts. Upstream files are unchanged except where listed below. Everything this fork adds that is not an upstream file lives under `fork/`, except `android/src/main/java/org/fnvprobe/SaveBackup.java`.
 
 Tags:
 
@@ -17,7 +17,7 @@ What is deliberately **not** in the repository: game files, the translated game 
 
 ## 2026-12-06: fix for the game closing after 14 to 26 minutes
 
-Status: built, unit tested on the phone, **not yet confirmed in a real play session** (the fixed APK was not installed when this was written).
+Status: built from this repository, unit tested on the phone, and installed on the phone on 2026-12-06 at 15:10 as an in-place update (saves and game data kept). **Not yet confirmed in a real play session.**
 
 ### Symptom
 
@@ -59,7 +59,7 @@ After the first roughly 290 MB of startup allocations, the next 374 MB of growth
 Ruled out:
 
 - **The GOG executable.** Its hash differs from the one the project was tested with, but its section layout is the same, and 18,211 of the project's 18,236 pinned startup addresses land on function boundaries in it. The translation emitted every function with none skipped.
-- **The custom Java changes on the phone build** (picture-in-picture, save backup). The crashes are in the native runtime and that code was identical to stock (see "Changes made on another computer").
+- **The custom Java changes on the phone build** (picture-in-picture, save backup). The crashes are in the native runtime and that code was identical to stock (see "Picture-in-picture and save backup").
 
 ### Root causes
 
@@ -104,7 +104,7 @@ Noticed and left alone because they do not grow during play: guest thread stacks
 
 **`android/startup_roots.txt`**
 
-- Added `0x7284F0`. The build on the phone contains this translated function and stock v0.162 does not, so it is needed to reproduce that build's function set (see below).
+- Added `0x7284F0`. This is the crafting callback: pressing A on a recipe at a workbench or campfire calls it through the pointer at `0x011DA614`, so function discovery never finds it. Without it the runtime traps (`FNVCall: Missing target=0x7284f0 caller=0x7abed2`) and drops to the launcher. Found and fixed on the build PC on 2026-12-04 (upstream issue #2); the build on the phone already had it.
 
 ### Diagnostics
 
@@ -136,10 +136,13 @@ Done:
 - **Function set**: the rebuilt library exports exactly the phone build's symbols plus the four new functions (`com_release_count`, `gvirtual_release`, `gvirtual_discard`, `host_dsound_heap_stats`). The set of translated game functions is identical (67,495 emitted, 0 skipped; 3,268 virtual tables with 12,694 methods validated).
 - **Packaging**: in the fixed APK every entry except the native library is byte identical to the APK pulled from the phone.
 
+- **Device test script**: `fork/tests/run_device_tests.sh` was run end to end against the phone on 2026-12-06 and both tests passed with the same numbers as above.
+- **Build from source**: the APK built from this checkout (heap fix plus the picture-in-picture and save backup source) differs from the APK that was on the phone only in the native library and in the line endings of the two license text files. `classes*.dex`, the manifest and the resources are byte identical, so the Java source in this repository is the phone build's Java.
+- **Install**: `adb install -r` succeeded; `firstInstallTime` stayed 2026-12-01 14:37:45, the installed APK hashes the same as the local build, and the save count was unchanged. The launcher's runtime check passed on the new library.
+
 Not done yet:
 
 - A real play session with the fixed build. The check is to play for more than 30 minutes and confirm `used` in the `FNVHeap` lines levels off.
-- `fork/tests/run_device_tests.sh` compiles both tests, but its adb step has not been run end to end (the phone was unplugged by then; the tests above were run by hand with the same commands).
 
 ### Known limits and open questions
 
@@ -160,42 +163,45 @@ Not done yet:
 | `fork/tests/ds_test.c` | On-device test of the DirectSound release path. Includes `gheap.c` and `dsound.c` as text to reach their static functions. |
 | `fork/tests/run_device_tests.sh` | Builds both tests with the NDK and runs them on a connected phone from `/data/local/tmp`. They do not touch the installed game. |
 
-## How the fixed APK was produced
+## How the fixed APK is built
 
-1. Translate the game with the extra root (needs Ghidra 12.2 and a JDK for it):
+On the build PC (the one whose `%USERPROFILE%\.android\debug.keystore` signed the app on the phone; certificate SHA-256 `1f40e043c8e2fad871b447ae21bbb604599a546cf5900fe342bc948c6796707b`, key created 2026-12-01):
 
-   ```
-   python -B android/prepare.py "<game folder>" --exe "<game folder>\FalloutNV.exe" --ghidra "<ghidra>\support\analyzeHeadless.bat" --output "<fresh folder>" --startup-group --virtual-tables --code-pointers --startup-roots android/startup_roots.txt
-   ```
+```
+.\Build-Windows.ps1 -GamePath "<game folder>" -OutputPath "<new folder outside the checkout>" `
+  -GeneratedPath "<existing generated folder>" `
+  -GradleJavaHome "<jdk 21>" -GradleCommand "<gradle 8.9>\bin\gradle.bat" -PythonCommand "<python.exe>" `
+  -Offline -SkipGameZip -ShowBuildStages
+```
 
-2. Build (Gradle 8.9, JDK 21, NDK 27.2.12479018):
+- `-GeneratedPath` reuses a finished translation (67,495 functions, `0x7284f0` in `table.c`). The translation depends on the game executable, `recomp/*.py`, the Ghidra scripts and `android/startup_roots.txt`, none of which the heap fix touches, so the translation from 2026-12-04 was reused. Leave the parameter out and pass `-GhidraHeadless` and `-GhidraJavaHome` to translate again (about 7 minutes).
+- `-Offline` needs `third_party/libogg-1.3.6` and `third_party/libvorbis-1.3.7` in the checkout (ignored by git). Leave it out and `tools/get_codecs.py` downloads them.
+- Gradle signs the debug APK with `%USERPROFILE%\.android\debug.keystore`. Gradle silently creates a new key if that file is missing, so check the certificate before installing: `apksigner verify --print-certs <apk>`.
+- The compile takes about 15 minutes. Result: `New-Vegas-Playable.apk` in the output folder, about 118 MB.
+- Install with `adb install -r`. An APK signed with a different key cannot update the app in place; the app would have to be uninstalled first, which deletes the imported game data and the saves.
 
-   ```
-   gradle --no-daemon --offline -p android assembleDebug "-PfnvGenerated=<fresh folder>" -PfnvNativeTls=true -PfnvFixedMemory=true
-   ```
+### On a PC without the signing key
 
-3. Graft the stripped library from `android/build/intermediates/stripped_native_libs/.../libfnvprobe.so` into a copy of the APK pulled from the phone, then align:
-
-   ```
-   python fork/tools/graft_native_lib.py installed-base.apk libfnvprobe.so raw.apk
-   zipalign -p -f 4 raw.apk NewVegas-heapfix-unsigned.apk
-   ```
-
-4. Sign and install with `fork/tools/Sign-And-Install.ps1`.
-
-An APK signed with a different key than the installed app cannot update it in place. The app would have to be uninstalled first, which deletes the imported game data and the saves unless they are backed up through `run-as` beforehand.
+The first heap-fix APK was made on a second PC that had neither the key nor, at that time, the Java source. `fork/tools/graft_native_lib.py` puts a rebuilt `libfnvprobe.so` into a copy of the APK pulled from the phone, and `fork/tools/Sign-And-Install.ps1` signs the result once the key has been copied to `<workspace>\keys\debug.keystore`. Now that the Java source is here the graft is not needed; a normal build plus the right key is enough. That APK was never installed.
 
 ---
 
-## Changes made on another computer (source not in this repository)
+## Picture-in-picture and save backup
 
-The APK on the phone is not a stock v0.162 build and was not built from this checkout. It reports version `0.162-fixed-texture-mips`, was last updated on the phone on 2026-12-04, and is signed with a debug key created on 2026-12-01 19:57 UTC (certificate SHA-256 `1f40e043c8e2fad871b447ae21bbb604599a546cf5900fe342bc948c6796707b`).
+These were written on the build PC on 2026-12-01, were in the APK on the phone from the start, and were added to this repository on 2026-12-06:
 
-What could be established by comparing that APK with a stock build:
+- **Picture-in-picture** (`ProbeActivity.java`, `supportsPictureInPicture` in the manifest): a launcher setting, "Keep playing in a small window when switching apps", stored as the `picture-in-picture` preference. On Android 12 and later the game shrinks as part of the home gesture.
+- **Automatic save backup** (`SaveBackup.java`, preferences file `save-backup.xml`, log tag `FNVSaveBackup`): copies new and changed saves to a folder chosen through the system folder picker, about every 15 seconds during play, when leaving the app, and when the game closes. It adds and updates only. Restore copies back only the saves that are missing on the device.
 
-- **Picture-in-picture**, so the game keeps running in a small window when switching apps (setting text "Keep playing in a small window when switching apps", a `PIP_SETTING` preference, a slightly larger manifest).
-- **Automatic save backup** to a folder (class `org.fnvprobe.SaveBackup`, preferences file `save-backup.xml`, log tag `FNVSaveBackup`).
-- **One extra translated function**, guest address `0x7284F0`, which matches the version suffix `fixed-texture-mips`. That root is now in `android/startup_roots.txt` here.
-- About 20 KB more Java code in total. The native runtime code was otherwise identical to stock.
+Not brought over from that tree: a change to `windows/Build-Launcher.ps1` that lets the builder EXE be compiled from a source ZIP without the git housekeeping files (not needed in a clone), and upstream's README and BUILD.md paragraphs about SteamStub.
 
-The Java source for picture-in-picture and save backup is on that other computer. Until it is added here, the fixed APK is made by grafting the rebuilt native library into the phone's APK (step 3 above), which keeps those features. Adding that source to this repository is the open follow-up.
+## Watching the heap during play
+
+USB can be unplugged while playing if the capture runs on the phone. It records only this app's own log tags:
+
+```
+adb shell 'nohup sh -c "logcat -v time -s FNVHeap:V FNVProbe:V FNVCall:V FNVThread:V -T 1 | while IFS= read -r l; do echo \"\$l\" >> /data/local/tmp/fnvheap.log; done" >/dev/null 2>&1 &'
+adb shell cat /data/local/tmp/fnvheap.log
+```
+
+`logcat -f <file>` is not used because it buffers several kilobytes before writing, which would hold back the last lines before a crash. Stop the capture with `adb shell pkill -f fnvheap.log` and delete the file when done.

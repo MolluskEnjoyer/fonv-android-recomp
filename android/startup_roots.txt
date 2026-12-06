@@ -18284,5 +18284,5 @@
 
 # Virtual cleanup callback reached on the subsequent play session.
 0xb8aaf0
-# Reached during play on the phone build and absent from the v0.162 roots.
+# Crafting callback, called through the pointer at 0x011DA614 (upstream issue #2).
 0x7284F0

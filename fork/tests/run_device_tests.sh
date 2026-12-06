@@ -4,12 +4,17 @@
 #
 #   fork/tests/run_device_tests.sh [adb serial]
 #
-# NDK defaults to the copy the Windows builder downloads; set NDK to use another one.
+# The NDK and adb are looked up in the SDK the Windows builder downloads, then in the standard
+# Android SDK folder. Set NDK to use another NDK; adb on PATH is preferred when present.
 set -euo pipefail
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
 serial="${1:-}"
+local_data="${LOCALAPPDATA:-$HOME/AppData/Local}"
+sdk="$local_data/NewVegasBuilder/android-sdk"
+[ -d "$sdk/ndk/27.2.12479018" ] || sdk="$local_data/Android/Sdk"
+command -v adb >/dev/null || PATH="$sdk/platform-tools:$PATH"
 adb=(adb); [ -n "$serial" ] && adb=(adb -s "$serial")
-ndk="${NDK:-${LOCALAPPDATA:-$HOME/AppData/Local}/NewVegasBuilder/android-sdk/ndk/27.2.12479018}"
+ndk="${NDK:-$sdk/ndk/27.2.12479018}"
 host_tag=windows-x86_64; clang_exe=clang.exe
 case "$(uname -s)" in Linux*) host_tag=linux-x86_64; clang_exe=clang ;; Darwin*) host_tag=darwin-x86_64; clang_exe=clang ;; esac
 cc="$ndk/toolchains/llvm/prebuilt/$host_tag/bin/$clang_exe"
