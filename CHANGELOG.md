@@ -7,9 +7,10 @@ Tags:
 | Tag | Meaning |
 | --- | --- |
 | `upstream-v0.162` | The pristine upstream source, exactly as extracted by the builder |
-| `heapfix-2026-12-06` | Upstream plus the changes described in this file |
+| `heapfix-2026-12-06` | The heap fix as first written: unit tested, not yet built into an installable APK |
+| `played-2026-12-06` | Everything in this file: the source of the build that is on the phone and passed the 31-minute play session |
 
-`git diff upstream-v0.162 heapfix-2026-12-06` shows every change.
+`git diff upstream-v0.162 played-2026-12-06` shows every change.
 
 What is deliberately **not** in the repository: game files, the translated game code that `android/prepare.py` generates, APKs and native libraries (they contain translated game code), signing keys, save files, and raw phone logs. The upstream `.gitignore` already excludes most of these.
 
@@ -17,7 +18,7 @@ What is deliberately **not** in the repository: game files, the translated game 
 
 ## 2026-12-06: fix for the game closing after 14 to 26 minutes
 
-Status: built from this repository, unit tested on the phone, and installed on the phone on 2026-12-06 at 15:10 as an in-place update (saves and game data kept). **Not yet confirmed in a real play session.**
+Status: **confirmed in play on 2026-12-06.** Built from this repository, unit tested on the phone, installed as an in-place update (saves and game data kept), and played for 31 minutes without the heap filling: 680 of 2816 MB used at the end, where the old build crashed at 2816 MB after 14 to 26 minutes. A slow residual growth remains; see "Play session" below.
 
 ### Symptom
 
@@ -140,13 +141,36 @@ Done:
 - **Build from source**: the APK built from this checkout (heap fix plus the picture-in-picture and save backup source) differs from the APK that was on the phone only in the native library and in the line endings of the two license text files. `classes*.dex`, the manifest and the resources are byte identical, so the Java source in this repository is the phone build's Java.
 - **Install**: `adb install -r` succeeded; `firstInstallTime` stayed 2026-12-01 14:37:45, the installed APK hashes the same as the local build, and the save count was unchanged. The launcher's runtime check passed on the new library.
 
+### Play session, 2026-12-06 15:29 to 15:59
+
+Continued a Mojave Wasteland save and played normally (second build of the day, with the `GetObjectInPath` fix below). One `FNVHeap` status line every 30 seconds, 62 in all, no failure lines; the game was still running when this was written.
+
+| Minutes | Used MB | Live MB | Small blocks MB | Pages MB | Reservations | Sound buffers live | Created | Released |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 0 | 297 | 3 | 6 | 290 | 6 | 0 | 0 | 0 |
+| 5 | 538 | 96 | 148 | 389 | 18 | 28 (12 MB) | 7,560 | 7,532 |
+| 10 | 555 | 111 | 165 | 389 | 18 | 31 (18 MB) | 9,561 | 9,530 |
+| 15 | 660 | 114 | 229 | 429 | 23 | 51 (25 MB) | 13,372 | 13,321 |
+| 20 | 660 | 118 | 230 | 429 | 23 | 29 (13 MB) | 16,880 | 16,851 |
+| 25 | 679 | 164 | 248 | 429 | 23 | 39 (21 MB) | 19,322 | 19,283 |
+| 31 | 680 | 156 | 249 | 429 | 23 | 30 (17 MB) | 20,388 | 20,358 |
+
+What it shows:
+
+- **The sound leak is gone.** 20,388 buffers were created and 20,358 released; 30 were alive, holding 17 MB. In the old build every one of them stayed allocated.
+- **Growth dropped from 75 to 125 MB per minute to about 6.** After the save had loaded (510 MB at minute 1) the heap reached 680 MB at minute 31. It moved in steps with flat stretches between them (660 MB from minute 15 to 23, 680 MB from minute 25 to 31), which looks like new areas loading rather than a steady leak.
+- **Where the remaining growth is.** "Small blocks" went from 107 to 249 MB while live data went from about 105 to about 155 MB, so roughly 100 MB sits in free lists of other size classes (the power-of-two classes cannot reuse each other's blocks). Reservations went from 18 to 23 (40 MB).
+- **The game released no reservation.** The two releases in the log are the startup self-test's. The `VirtualFree` change was therefore not exercised by this session; the whole improvement came from the sound buffers.
+
+At 6 MB per minute the remaining 2136 MB would last about six hours. Whether the growth stops on its own in a long session is not known yet.
+
 Not done yet:
 
-- A real play session with the fixed build. The check is to play for more than 30 minutes and confirm `used` in the `FNVHeap` lines levels off.
+- A session of several hours, to see whether `used` keeps climbing.
 
 ### Known limits and open questions
 
-- About a quarter of the measured growth was 8 MB `VirtualAlloc` blocks. They are now recycled **if** the game releases them. Whether it does was not observable in the snapshot. If it does not, the heap will still grow from that source, more slowly, and the `virtual:` counters will show it.
+- About a quarter of the measured growth in the old build was 8 MB `VirtualAlloc` blocks. They are recycled **if** the game releases them. In the 31-minute play session it released none (21 reservations, 0 releases), so that source still grows, slowly: 40 MB in 30 minutes.
 - "Other live blocks" grew too (22 percent of the measured growth). Some of that is the game legitimately loading data. If a leak remains there the log will show `used` still climbing with flat sound and virtual numbers.
 - The released-reservation list holds 512 ranges. If it ever overflows, the smallest range is forgotten and counted under `dropped`.
 - Unrelated, noticed in passing: the `WSOCK32` ordinal imports have no shims.
@@ -155,7 +179,7 @@ Not done yet:
 
 ## 2026-12-06: game dropped to the launcher when a modulated voice played
 
-Status: fixed in the runtime, unit tested on the phone. Confirmation in play is pending.
+Status: fixed and confirmed in play. In the next session the game asked for the effect object at least four times in the first 90 seconds (`FNVAudio: Effect object requested ...`) and kept running for the whole 31 minutes.
 
 ### Symptom
 
