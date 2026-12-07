@@ -1,3 +1,5 @@
+The goal of this fork is to continue bug fixes and remove obstacles in the way of full playability. The current release is fully playable, please contribute bugs with adb logs. 
+
 # New Vegas Recomp for Android: stability fork
 
 A fork of [New Vegas Recomp for Android](https://github.com/ImpulsiveFun/Impulse-FONV) v0.162 that fixes the crashes and stops found while playing it. It is an independent fork and is not affiliated with the upstream project.
